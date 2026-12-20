@@ -4,7 +4,6 @@
  * (`docs/xsb-format.md` §9: one container per note, named `name.xsb`, sealed before it leaves
  * the device), so a cloud folder holds encrypted files only and the metadata travels with them.
  */
-import { SABER_ROOT_DIR } from '../saber/client';
 import { DavError, WebDavClient, type DavCredential, type DavEntry } from '../webdav';
 import { parseIdentityKey } from './crypto';
 import type { XsbFileLocation } from './describe';
@@ -23,7 +22,7 @@ export interface XsbFileContents {
 }
 
 export interface ListXsbFilesOptions {
-	/** Folder to list, in local form (`/School`); `/` (the sync root) by default. */
+	/** Folder to list, in local form (`/School`); `/` (the Nextcloud files root) by default. */
 	folderPath?: string;
 	/** Include subfolders. Default true. */
 	recursive?: boolean;
@@ -47,18 +46,16 @@ function hasPathSegment(localPath: string, segmentName: string): boolean {
 	return localPath.split('/').some((seg) => seg === segmentName);
 }
 
+/** WebDAV path for a local path; `/` is the Nextcloud files root (`''`). */
 function remotePathFor(localPath: string): string {
 	const normalized = normalizeLocalPath(localPath);
-	if (normalized === '/') return SABER_ROOT_DIR;
-	return `${SABER_ROOT_DIR}${normalized}`;
+	if (normalized === '/') return '';
+	return normalized.slice(1);
 }
 
 function toXsbEntry(entry: DavEntry): XsbFileEntry {
 	const name = entry.name;
-	const rest = entry.path.startsWith(`${SABER_ROOT_DIR}/`)
-		? entry.path.slice(SABER_ROOT_DIR.length + 1)
-		: entry.path;
-	const localPath = normalizeLocalPath(rest);
+	const localPath = normalizeLocalPath(entry.path);
 	const stem = name.replace(/\.xsb$/i, '');
 	return {
 		path: entry.path,
@@ -135,7 +132,7 @@ export class XsbClient {
 			}
 		};
 		try {
-			await walk(SABER_ROOT_DIR, '/');
+			await walk('', '/');
 		} catch (err) {
 			if (err instanceof DavError && err.statusCode === 404) return ['/'];
 			throw err;
@@ -154,8 +151,8 @@ export class XsbClient {
 	}
 
 	/**
-	 * Download and open an `.xsb` by the path the user typed: either a WebDAV path
-	 * (`Saber/School/Math.xsb`) or a local one (`/School/Math.xsb`, with or without the
+	 * Download and open an `.xsb` by the path the user typed: either a WebDAV-relative path
+	 * (`Notes/School/Math.xsb`) or a local one (`/Notes/School/Math.xsb`, with or without the
 	 * `.xsb` extension).
 	 */
 	async readXsbFileByPath(
@@ -166,9 +163,7 @@ export class XsbClient {
 		if (raw === '') {
 			throw new XsbError('XSB_NOT_A_FILE', 'no .xsb file path was given');
 		}
-		const asDavPath = /^Saber(\/|$)/i.test(raw)
-			? raw
-			: remotePathFor(raw);
+		const asDavPath = raw.replace(/^\/+/, '');
 		const candidates = [...new Set([asDavPath, `${asDavPath}.xsb`])];
 
 		for (const candidate of candidates) {

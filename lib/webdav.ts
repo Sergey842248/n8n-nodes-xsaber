@@ -8,7 +8,7 @@ export interface DavCredential {
 }
 
 export interface DavEntry {
-	/** Remote path relative to the WebDAV root, e.g. `Saber/6cbc....sbe` */
+	/** Remote path relative to the WebDAV root, e.g. `Notes/6cbc....sbe` */
 	path: string;
 	/** Last path segment */
 	name: string;
@@ -203,7 +203,7 @@ function normalize(p: string): string {
 	return n;
 }
 
-/** `/remote.php/dav/files/alice/Saber/x.sbe` -> `Saber/x.sbe` */
+/** `/remote.php/dav/files/alice/Notes/x.sbe` -> `Notes/x.sbe` */
 function hrefToPath(href: string): string {
 	let path: string;
 	try {

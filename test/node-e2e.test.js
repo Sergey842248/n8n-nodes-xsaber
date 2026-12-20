@@ -182,11 +182,12 @@ async function setupMockServers() {
 
 	// Encrypted files on Nextcloud
 	const files = new Map();
-	files.set('Saber/config.sbc', configSbc);
+	const folder = 'Notes';
+	files.set(`${folder}/config.sbc`, configSbc);
 
 	const addEnc = (localPath, plainBytes) => {
 		const remoteName = `${encryptPathHex(localPath, passwordKey, iv)}.sbe`;
-		files.set(`Saber/${remoteName}`, encryptFileBytes(plainBytes, localPath, passwordKey, iv));
+		files.set(`${folder}/${remoteName}`, encryptFileBytes(plainBytes, localPath, passwordKey, iv));
 	};
 
 	addEnc('/School/Lecture1.sbn2', note1Bson);
@@ -218,15 +219,17 @@ async function setupMockServers() {
 		const rel = pathname.slice(davPrefix.length).replace(/\/+$/, '');
 
 		if (req.method === 'PROPFIND') {
-			if (rel !== 'Saber') {
+			if (rel !== folder && rel !== '') {
 				res.writeHead(404);
 				res.end('Not found');
 				return;
 			}
+			const collectionHref = rel === '' ? davPrefix : `${davPrefix}${rel}/`;
 			const responses = [
-				`<d:response><d:href>${xmlEscape(davPrefix + 'Saber/')}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
+				`<d:response><d:href>${xmlEscape(collectionHref)}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
 			];
 			for (const [path, buf] of files.entries()) {
+				if (rel !== '' && !path.startsWith(`${rel}/`)) continue;
 				responses.push(
 					`<d:response><d:href>${xmlEscape(davPrefix + path)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>${buf.length}</d:getcontentlength><d:getlastmodified>Fri, 11 Dec 2026 12:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
 				);
@@ -294,11 +297,11 @@ async function setupMockServers() {
 		putFile(rel, plainBytes, localPath, key = passwordKey, fileIv = iv) {
 			files.set(rel, encryptFileBytes(plainBytes, localPath, key, fileIv));
 		},
-		/** Add a raw file to the mock Nextcloud, e.g. Saber/config.sbc. */
+		/** Add a raw file to the mock Nextcloud, e.g. Notes/config.sbc. */
 		addFile(rel, buf) {
 			files.set(rel, buf);
 		},
-		/** Remove a file from the mock Nextcloud (e.g. Saber/config.sbc). */
+		/** Remove a file from the mock Nextcloud (e.g. Notes/config.sbc). */
 		deleteFile(rel) {
 			files.delete(rel);
 		},
@@ -347,10 +350,10 @@ test('xSaber n8n node end-to-end: auth test, listSearch, scopes, formats, linked
 	try {
 		// 0. An .xsb-only account: no config.sbc at all. The credential check must not fail with
 		// "Could not download config.sbc"; it verifies the password by decrypting a note instead.
-		env.deleteFile('Saber/config.sbc');
+		env.deleteFile('Notes/config.sbc');
 		// A throwaway note the password check can verify against, carrying the fallback IV like
 		// an .xsb-only account's files do.
-		env.addFile('Saber/verify.sbe', encryptFileBytes(note2Bson, '/verify.sbn2', derivePasswordKey(env.encPass), SABER_FALLBACK_IV));
+		env.addFile('Notes/verify.sbe', encryptFileBytes(note2Bson, '/verify.sbn2', derivePasswordKey(env.encPass), SABER_FALLBACK_IV));
 		const okNoSbcRes = await node.methods.credentialTest.xsaberApiConnectionTest.call(
 			{},
 			{
@@ -391,7 +394,7 @@ test('xSaber n8n node end-to-end: auth test, listSearch, scopes, formats, linked
 		const configKey = derivePasswordKey(env.encPass);
 		const cryptoRandomKey = randomBytes(32);
 		env.addFile(
-			'Saber/config.sbc',
+			'Notes/config.sbc',
 			Buffer.from(
 				JSON.stringify({
 					key: aesSicEncrypt(
@@ -433,7 +436,7 @@ test('xSaber n8n node end-to-end: auth test, listSearch, scopes, formats, linked
 		assert.ok(badRes.message.includes('could not be decrypted'), badRes.message);
 
 		// Restore the fixture config for the existing random-IV integration fixtures.
-		env.addFile('Saber/config.sbc', env.originalConfigSbc);
+		env.addFile('Notes/config.sbc', env.originalConfigSbc);
 
 		// 2. listSearch
 		const listCtx = {
@@ -545,7 +548,7 @@ test('xSaber n8n node end-to-end: auth test, listSearch, scopes, formats, linked
 		assert.ok(inboxSba.has('main.sbn2'));
 		assert.ok(inboxSba.has('main.sbn2.0'));
 
-		// 6. No Saber/config.sbc at all: folder export must still produce the same items
+		// 6. No config.sbc at all: folder export must still produce the same items
 		const [noSbcOut] = await node.execute.call(
 			makeExecuteContext(
 				{
@@ -564,7 +567,7 @@ test('xSaber n8n node end-to-end: auth test, listSearch, scopes, formats, linked
 		assert.ok(names.includes('Inbox'));
 		assert.ok(names.includes('Lecture1'));
 		// The fallback-key test's .sbe fixture is isolated from the main folder listing.
-		env.deleteFile('Saber/verify.sbe');
+		env.deleteFile('Notes/verify.sbe');
 		// And the credential test no longer fails with the config.sbc error
 		const okNoSbc = await node.methods.credentialTest.xsaberApiConnectionTest.call(
 			{},

@@ -264,7 +264,7 @@ export class Xsaber implements INodeType {
 						displayName: 'By Path',
 						name: 'path',
 						type: 'string',
-						placeholder: 'Saber/School/Math.xsb or /School/Math.xsb',
+						placeholder: '/School/Math.xsb or School/Math.xsb',
 					},
 				],
 			},

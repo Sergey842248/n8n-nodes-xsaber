@@ -6,7 +6,7 @@ import type { XsbMetadata } from './metadata';
 
 /** Where an `.xsb` lives, as the WebDAV listing reports it. */
 export interface XsbFileLocation {
-	/** WebDAV path, e.g. `Saber/School/Math.xsb`. */
+	/** WebDAV path, e.g. `Notes/School/Math.xsb`. */
 	path: string;
 	/** Local-style path, e.g. `/School/Math.xsb`. */
 	localPath: string;

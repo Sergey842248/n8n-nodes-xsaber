@@ -100,7 +100,7 @@ export function aesSicEncrypt(plaintext: Buffer, key: Buffer, iv: Buffer): Buffe
 }
 
 /**
- * Parse Saber's `Saber/config.sbc` and derive the working key material.
+ * Parse Saber's `config.sbc` and derive the working key material.
  * Throws `SABER_WRONG_PASSWORD` when the encryption password does not match.
  */
 export function decryptConfig(configJson: string | Record<string, unknown>, encPassword: string): SaberKeyMaterial {
@@ -139,7 +139,7 @@ export function decryptConfig(configJson: string | Record<string, unknown>, encP
 
 	if (storedKey === null) {
 		throw new SaberCryptoError(
-			'Wrong encryption password: Saber/config.sbc could not be decrypted',
+			'Wrong encryption password: config.sbc could not be decrypted',
 			'SABER_WRONG_PASSWORD',
 		);
 	}
@@ -153,7 +153,7 @@ export function decryptConfig(configJson: string | Record<string, unknown>, encP
 }
 
 /**
- * Key material for a server whose `Saber/config.sbc` is missing or unreadable: the password key
+ * Key material for a server whose `config.sbc` is missing or unreadable: the password key
  * is derived from the password alone, and the IV is xSaber's default. Used when the notes live
  * in an `.xsb`-only folder, so the legacy notes can still be read.
  */

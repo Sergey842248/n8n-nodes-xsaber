@@ -29,9 +29,8 @@ import {
 } from './note';
 import type { AssetMap } from './render';
 
-export const SABER_ROOT_DIR = 'Saber';
-export const SABER_CONFIG_PATH = `${SABER_ROOT_DIR}/config.sbc`;
-export const XSB_DIR = 'xSaber';
+/** File name of Saber's sync settings, looked up in the Nextcloud files; it has no fixed folder. */
+export const SABER_CONFIG_FILE = 'config.sbc';
 
 export interface RemoteNoteIndexEntry {
 	/** Extension-less local path, e.g. `/School/Math` or `/Note`. */
@@ -44,7 +43,7 @@ export interface RemoteNoteIndexEntry {
 	name: string;
 	/** `.sbn2` or `.sbn`. */
 	extension: '.sbn2' | '.sbn';
-	/** Remote WebDAV path, e.g. `Saber/<hex>.sbe`. */
+	/** Remote WebDAV path, e.g. `Notes/<hex>.sbe`. */
 	remotePath: string;
 	size?: number;
 	lastModified?: Date;
@@ -141,7 +140,7 @@ export class SaberClient {
 	/**
 	 * Derive the key material for this server.
 	 *
-	 * `Saber/config.sbc` is only read for its IV (and, for diagnostics, its stored key). A missing
+	 * `config.sbc` is only read for its IV (and, for diagnostics, its stored key). A missing
 	 * or unreadable `.sbc` is not fatal: the notes are still readable because they were encrypted
 	 * with `passwordKey` (SHA-256 of the encryption password and Saber's salt) plus the IV, and
 	 * xSaber writes its own files with the all-zero IV. Only a wrong password, or a file that
@@ -153,14 +152,30 @@ export class SaberClient {
 		const passwordKey = derivePasswordKey(this.encryptionPassword);
 
 		let configBuf: Buffer | null = null;
+		let configPath = SABER_CONFIG_FILE;
 		try {
-			configBuf = await this.dav.get(SABER_CONFIG_PATH);
-		} catch (err) {
-			// Expected once the notes have migrated to .xsb (or the folder was deleted):
-			// the .sbe files do not need this file. Report it in the key material, not as a failure.
-			console.debug(
-				`[xSaber] ${SABER_CONFIG_PATH} is not available (${(err as Error).message}); falling back to the default IV.`,
-			);
+			configBuf = await this.dav.get(configPath);
+		} catch {
+			// The sync folder is freely chosen, so look for config.sbc anywhere in the user's files.
+			try {
+				const entries = await this.dav.listRecursive('');
+				const found = entries.find(
+					(entry) => !entry.isCollection && entry.name.toLowerCase() === SABER_CONFIG_FILE,
+				);
+				if (found) {
+					configPath = found.path;
+					configBuf = await this.dav.get(found.path);
+				}
+			} catch (err) {
+				console.debug(
+					`[xSaber] could not search Nextcloud for ${SABER_CONFIG_FILE} (${(err as Error).message}); falling back to the default IV.`,
+				);
+			}
+			if (configBuf === null) {
+				console.debug(
+					`[xSaber] no ${SABER_CONFIG_FILE} found in Nextcloud; falling back to the default IV.`,
+				);
+			}
 		}
 
 		if (configBuf !== null && configBuf.length > 0) {
@@ -175,7 +190,7 @@ export class SaberClient {
 				// A config.sbc that cannot be parsed at all (truncated upload, unrelated file) is
 				// not usable, but it is not proof about the password either: fall back and let the
 				// first note say whether the password is right.
-				console.debug(`[xSaber] ${SABER_CONFIG_PATH} is not usable (${(err as Error).message}); falling back to the default IV.`);
+				console.debug(`[xSaber] ${configPath} is not usable (${(err as Error).message}); falling back to the default IV.`);
 			}
 		}
 
@@ -190,16 +205,16 @@ export class SaberClient {
 			config: null,
 			ivFallback: true,
 		};
-		console.debug('[xSaber] SaberClient: no usable Saber/config.sbc; using the password key and the default IV.');
+		console.debug('[xSaber] SaberClient: no usable config.sbc; using the password key and the default IV.');
 		return this.keyMaterial;
 	}
 
-	/** List and decrypt all remote file paths in `Saber/`. */
+	/** List and decrypt all remote `.sbe` file paths in the Nextcloud files. */
 	async getIndex(forceRefresh = false): Promise<RemoteIndex> {
 		if (this.cachedIndex && !forceRefresh) return this.cachedIndex;
 		const km = await this.authenticate();
 
-		const entries = await this.dav.listRecursive(SABER_ROOT_DIR);
+		const entries = await this.dav.listRecursive('');
 		const allFilesByLocalPath = new Map<string, DavEntry>();
 		const noteMap = new Map<string, RemoteNoteIndexEntry>();
 		const sidecars: Array<{ localPath: string; entry: DavEntry }> = [];

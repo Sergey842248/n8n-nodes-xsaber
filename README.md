@@ -8,12 +8,12 @@ An [n8n](https://n8n.io/) community node for **[xSaber](https://github.com/Serge
 
 - **Custom Nextcloud + xSaber End-to-End Decryption**:
   - Connects to any Nextcloud server URL (including subpaths) using WebDAV (`Basic` auth with password or app password).
-  - Verifies your **xSaber Encryption Password** against `Saber/config.sbc` (`SHA-256(password + salt)` + `AES-256-SIC/CTR` + `PKCS7`).
+  - Verifies your **xSaber Encryption Password** against `config.sbc` (`SHA-256(password + salt)` + `AES-256-SIC/CTR` + `PKCS7`) when the file is present in your Nextcloud files.
   - Decrypts remote hex-encoded `.sbe` paths and `.sbn2` / legacy `.sbn` note payloads and sidecar assets.
 - **Flexible Export Scopes**:
   - **Single Page**: Export one specific page from a note.
   - **Whole Document**: Export a full note (or a custom page range like `1, 3-5`).
-  - **Folder (All Documents)**: Export every note in an xSaber folder (optionally including subfolders and archived notes).
+  - **Folder (All Documents)**: Export every note in a Nextcloud folder (optionally including subfolders and archived notes).
 - **Multiple Output Formats**:
   - **PDF (`.pdf`)**: Vector strokes, shapes, highlighter blend mode, Quill rich text, embedded images, and embedded PDFs.
   - **PNG (`.png`)**: High-resolution rasterization per page (up to `4096px` on the longest side by default).
@@ -68,12 +68,13 @@ npm test
 
 ## Troubleshooting
 
-- **`not an .xsb file`** — the file the node read is not an `.xsb` container: wrong file, a truncated upload, or a file that only carries the `.xsb` name. Check the path you passed to **Get .xsb File** (both `Saber/....xsb` and local `/....xsb` forms are accepted, with or without the extension) and that the sync has finished uploading.
+- **`not an .xsb file`** — the file the node read is not an `.xsb` container: wrong file, a truncated upload, or a file that only carries the `.xsb` name. Check the path you passed to **Get .xsb File** (both `Folder/....xsb` and local `/Folder/....xsb` forms are accepted, with or without the extension) and that the sync has finished uploading.
 - **`meta.bin did not authenticate (tampered, or keyed for another device)`** — the `.xsb` opened, but its contents did not verify. Either the file was altered after it was written, or it was written by a device whose identity is not the one in **xSaber .xsb Identity Key**. Re-export the identity private key from the device that wrote the file and update the credential.
 - **`no .xsb identity key was provided` / `the .xsb identity key is not valid hex` / `is N bytes; an ML-KEM-768 private key is 2400 bytes`** — the `.xsb` operations need the identity key on the `xsaberApi` credential, as the full 2400-byte (4800-hex-character) expanded private key. Export it from the device identity file again — a truncated copy will not open anything.
 - **`written by a newer version of xSaber`** — the file's container version is newer than this node reads. Update the node.
-- **`Could not download "Saber/config.sbc" ... (WebDAV GET Saber/config.sbc failed: HTTP 404)`** — gone since v0.2.0: the Saber sync settings file is no longer needed to read legacy `.sbe` files (their key is derived from the encryption password alone, and they use xSaber's default IV). An `.xsb`-only folder, a deleted `Saber/` folder or a folder migrated to `.xsb` works now. A wrong xSaber encryption password still fails, with the decryption error instead.
-- **`Saber/config.sbc` could not be decrypted / Wrong encryption password** — the encryption password is wrong (or the note was written with a different one). This is a hard error, because every `.sbe` payload is encrypted with that password key.
+- **`Could not download "config.sbc" ... (WebDAV GET config.sbc failed: HTTP 404)`** — the sync settings file is not needed to read legacy `.sbe` files (their key is derived from the encryption password alone, and they use xSaber's default IV). An `.xsb`-only folder, a missing `config.sbc` or a folder migrated to `.xsb` works. A wrong xSaber encryption password still fails, with the decryption error instead.
+- **`config.sbc` could not be decrypted / Wrong encryption password** — the encryption password is wrong (or the note was written with a different one). This is a hard error, because every `.sbe` payload is encrypted with that password key.
+- **Paths** — there is no fixed sync folder. Note, folder and `.xsb` paths are normal paths in your Nextcloud files (e.g. `/Notes/School/Math.xsb`), chosen with the path fields in the node.
 
 ## License
 
