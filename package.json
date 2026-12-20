@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-xsaber",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "n8n community node for xSaber handwriting notes stored on your own Nextcloud: reads xSb (.xsb) and legacy Saber (.sba) notes, decrypts them with your xSaber encryption password and exports single pages, whole documents or entire folders as PDF, PNG or SBA - including linked assets - with optional OpenAI-compatible vision OCR that converts handwriting into computer text.",
   "keywords": [
     "n8n-community-node-package",
@@ -58,6 +58,7 @@
     ]
   },
   "dependencies": {
+    "@noble/post-quantum": "^0.8.0",
     "@resvg/resvg-js": "^2.6.2",
     "bson": "^6.10.4",
     "fast-xml-parser": "^4.5.0",

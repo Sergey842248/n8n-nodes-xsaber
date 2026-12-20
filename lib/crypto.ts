@@ -27,12 +27,24 @@ const BLOCK_SIZE = 16;
 export interface SaberKeyMaterial {
 	/** Key used for every path and file payload. */
 	passwordKey: Buffer;
-	/** 16-byte IV from `config.sbc`. */
+	/** The IV used to decrypt payloads: the one from `config.sbc`, or the fallback IV when it was missing. */
 	iv: Buffer;
-	/** The stored (but unused-for-payload) 32-byte key, kept for diagnostics. */
-	storedKey: Buffer;
-	config: Record<string, string>;
+	/** The stored (but unused-for-payload) 32-byte key, kept for diagnostics; null without a readable `.sbc`. */
+	storedKey: Buffer | null;
+	/** The parsed `config.sbc`, or null when the file was missing or unusable. */
+	config: Record<string, string> | null;
+	/** True when `iv` is the fallback because no usable `config.sbc` was available. */
+	ivFallback: boolean;
 }
+
+/**
+ * The IV xSaber writes its own `.xsb` files with. Saber's `config.sbc` is the usual source of the
+ * IV for legacy `.sbe` files; when that file is not available (an `.xsb`-only folder, or a folder
+ * that no longer holds the sync settings) the files are still decryptable because their content is
+ * encrypted with `passwordKey` plus this IV.
+ */
+export const SABER_FALLBACK_IV: Buffer = Buffer.alloc(16, 0);
+
 
 export class SaberCryptoError extends Error {
 	constructor(
@@ -137,7 +149,25 @@ export function decryptConfig(configJson: string | Record<string, unknown>, encP
 		if (typeof v === 'string') config[k] = v;
 	}
 
-	return { passwordKey, iv, storedKey, config };
+	return { passwordKey, iv, storedKey, config, ivFallback: false };
+}
+
+/**
+ * Key material for a server whose `Saber/config.sbc` is missing or unreadable: the password key
+ * is derived from the password alone, and the IV is xSaber's default. Used when the notes live
+ * in an `.xsb`-only folder, so the legacy notes can still be read.
+ */
+export function deriveFallbackKeyMaterial(
+	encPassword: string,
+	iv: Buffer = SABER_FALLBACK_IV,
+): SaberKeyMaterial {
+	return {
+		passwordKey: derivePasswordKey(encPassword),
+		iv,
+		storedKey: null,
+		config: null,
+		ivFallback: true,
+	};
 }
 
 /** Remote file name (hex) -> local relative path, e.g. `/folder/note.sbn2`. */

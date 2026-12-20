@@ -30,17 +30,27 @@ import {
 } from '../../lib/saber/export';
 import { allPages, isPageEmpty } from '../../lib/saber/note';
 import type { DavCredential } from '../../lib/webdav';
+import { XsbClient, type XsbFileContents } from '../../lib/xsb/client';
+import { parseIdentityKey } from '../../lib/xsb/crypto';
+import { describeXsbFile } from '../../lib/xsb/describe';
+import { matchesXsbFilters, type XsbFilterSpec } from '../../lib/xsb/filters';
+import { XsbError } from '../../lib/xsb/format';
 
-type Scope = 'page' | 'document' | 'folder';
+type Scope = 'page' | 'document' | 'folder' | 'xsbList' | 'xsbFilter' | 'xsbGet';
 type OutputFormat = 'pdf' | 'png' | 'sba';
 type LinkedFilesMode = 'sameFormat' | 'original' | 'both';
 type OcrTarget = 'all' | 'selectedPages' | 'selectedDocuments';
+
+/** The scopes that read `.xsb` (xSaber Bundle) files rather than legacy `.sba` notes. */
+const XSB_SCOPES: Scope[] = ['xsbList', 'xsbFilter', 'xsbGet'];
 
 interface XsaberApiCredentials {
 	nextcloudUrl: string;
 	username: string;
 	password: string;
 	encryptionPassword: string;
+	/** The ML-KEM-768 device identity private key (hex); required only for .xsb operations. */
+	xsbIdentityKey?: string;
 }
 
 interface XsaberOcrCredentials {
@@ -98,7 +108,7 @@ export class Xsaber implements INodeType {
 		group: ['transform'],
 		version: 1,
 		subtitle:
-			'={{$parameter["scope"] + " · " + $parameter["outputFormat"].toUpperCase() + ($parameter["enableOcr"] ? " + OCR" : "")}}',
+			'={{$parameter["scope"] === "xsbList" || $parameter["scope"] === "xsbFilter" || $parameter["scope"] === "xsbGet" ? $parameter["scope"] : $parameter["scope"] + " · " + $parameter["outputFormat"].toUpperCase() + ($parameter["enableOcr"] ? " + OCR" : "")}}',
 		description:
 			'Pull and decrypt xSaber handwritten notes from Nextcloud (single pages, whole documents, or entire folders) as PDF, PNG, or SBA with linked files and optional AI Vision OCR',
 		defaults: {
@@ -145,6 +155,24 @@ export class Xsaber implements INodeType {
 						value: 'folder',
 						description: 'Export all xSaber documents in a Nextcloud folder',
 					},
+					{
+						name: 'List .xsb Files',
+						value: 'xsbList',
+						description:
+							'List the .xsb (xSaber Bundle) files of a folder and read the encrypted metadata of each',
+					},
+					{
+						name: 'Filter .xsb Files',
+						value: 'xsbFilter',
+						description:
+							'List .xsb files of a folder and output only those whose metadata matches the filters',
+					},
+					{
+						name: 'Get .xsb File',
+						value: 'xsbGet',
+						description:
+							'Read one .xsb file: its decrypted metadata, and its decrypted body as a binary property',
+					},
 				],
 			},
 			{
@@ -184,10 +212,10 @@ export class Xsaber implements INodeType {
 				type: 'resourceLocator',
 				default: { mode: 'list', value: '/' },
 				required: true,
-				description: 'The xSaber folder whose documents should be exported',
+				description: 'The xSaber folder whose .xsb files (or documents) should be read',
 				displayOptions: {
 					show: {
-						scope: ['folder'],
+						scope: ['folder', 'xsbList', 'xsbFilter'],
 					},
 				},
 				modes: [
@@ -206,6 +234,37 @@ export class Xsaber implements INodeType {
 						name: 'path',
 						type: 'string',
 						placeholder: '/ or /School/Math',
+					},
+				],
+			},
+			{
+				displayName: '.xsb File',
+				name: 'xsbFilePath',
+				type: 'resourceLocator',
+				default: { mode: 'list', value: '' },
+				required: true,
+				description: 'The .xsb (xSaber Bundle) file to read',
+				displayOptions: {
+					show: {
+						scope: ['xsbGet'],
+					},
+				},
+				modes: [
+					{
+						displayName: 'From List',
+						name: 'list',
+						type: 'list',
+						placeholder: 'Select a .xsb file...',
+						typeOptions: {
+							searchListMethod: 'listXsbFiles',
+							searchable: true,
+						},
+					},
+					{
+						displayName: 'By Path',
+						name: 'path',
+						type: 'string',
+						placeholder: 'Saber/School/Math.xsb or /School/Math.xsb',
 					},
 				],
 			},
@@ -258,7 +317,330 @@ export class Xsaber implements INodeType {
 						value: 'sba',
 					},
 				],
-				description: 'Format to export the decrypted note(s) in',
+				description: 'Format to export the decrypted note(s) in. Not used by the .xsb operations: a .xsb body is handed out as its own bundle.',
+				displayOptions: {
+					hide: {
+						scope: ['xsbList', 'xsbFilter', 'xsbGet'],
+					},
+				},
+			},
+			{
+				displayName: 'Metadata Filters',
+				name: 'xsbFilters',
+				type: 'collection',
+				placeholder: 'Add Filter',
+				default: {},
+				description:
+					'Filters on the decrypted .xsb metadata, applied before any item is output. Leave a filter unset for no constraint.',
+				displayOptions: {
+					show: {
+						scope: ['xsbFilter'],
+					},
+				},
+				options: [
+					{
+						displayName: 'Document Type',
+						name: 'types',
+						type: 'multiOptions',
+						default: [],
+						description: 'Include only these document types. Empty = any.',
+						options: [
+							{ name: 'Note', value: 'note' },
+							{ name: 'Canvas', value: 'canvas' },
+							{ name: 'Book', value: 'book' },
+						],
+					},
+					{
+						displayName: 'Title Contains',
+						name: 'titleContains',
+						type: 'string',
+						default: '',
+						description:
+							'Case-insensitive substring of the title or any localized title. Empty = any.',
+					},
+					{
+						displayName: 'Created On Or After',
+						name: 'createdAfter',
+						type: 'dateTime',
+						default: '',
+						description: 'Keep files created on or after this moment.',
+					},
+					{
+						displayName: 'Created On Or Before',
+						name: 'createdBefore',
+						type: 'dateTime',
+						default: '',
+						description: 'Keep files created on or before this moment.',
+					},
+					{
+						displayName: 'Modified On Or After',
+						name: 'modifiedAfter',
+						type: 'dateTime',
+						default: '',
+						description: 'Keep files modified on or after this moment.',
+					},
+					{
+						displayName: 'Modified On Or Before',
+						name: 'modifiedBefore',
+						type: 'dateTime',
+						default: '',
+						description: 'Keep files modified on or before this moment.',
+					},
+					{
+						displayName: 'Size (Bytes) Min',
+						name: 'sizeBytesMin',
+						type: 'number',
+						default: 0,
+						description: "Minimum recorded body size. 0 = no constraint.",
+					},
+					{
+						displayName: 'Size (Bytes) Max',
+						name: 'sizeBytesMax',
+						type: 'number',
+						default: 0,
+						description: "Maximum recorded body size. 0 = no constraint.",
+					},
+					{
+						displayName: 'Page Count Min',
+						name: 'pageCountMin',
+						type: 'number',
+						default: 0,
+						description: 'Minimum page (or canvas item) count. 0 = no constraint.',
+					},
+					{
+						displayName: 'Page Count Max',
+						name: 'pageCountMax',
+						type: 'number',
+						default: 0,
+						description: 'Maximum page (or canvas item) count. 0 = no constraint.',
+					},
+					{
+						displayName: 'Page Type (Ruling / Template)',
+						name: 'pageType',
+						type: 'options',
+						default: 'any',
+						description:
+							'The ruling or template the pages show. Template matches an embedded template key.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'None', value: 'none' },
+							{ name: 'Lines', value: 'lines' },
+							{ name: 'Dots', value: 'dots' },
+							{ name: 'Grid', value: 'grid' },
+							{ name: 'Template', value: 'template' },
+						],
+					},
+					{
+						displayName: 'Orientation',
+						name: 'orientation',
+						type: 'options',
+						default: 'any',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Portrait', value: 'portrait' },
+							{ name: 'Landscape', value: 'landscape' },
+						],
+					},
+					{
+						displayName: 'Page Size',
+						name: 'pageSize',
+						type: 'options',
+						default: 'any',
+						description: 'The recorded PageSize name. Other matches a name outside this list.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'A4', value: 'A4' },
+							{ name: 'A5', value: 'A5' },
+							{ name: 'Custom', value: 'CUSTOM' },
+							{ name: 'Letter', value: 'LETTER' },
+							{ name: 'Legal', value: 'LEGAL' },
+							{ name: 'Slide 16:9', value: 'SLIDE_16_9' },
+							{ name: 'Slide 4:3', value: 'SLIDE_4_3' },
+							{ name: 'Other', value: 'other' },
+						],
+					},
+					{
+						displayName: 'Custom Page Size',
+						name: 'customPageSize',
+						type: 'options',
+						default: 'any',
+						description: 'Whether a custom page size (custom_width_mm / custom_height_mm) is recorded.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Custom', value: 'custom' },
+							{ name: 'Standard', value: 'standard' },
+						],
+					},
+					{
+						displayName: 'Custom Width (mm) Min',
+						name: 'customWidthMmMin',
+						type: 'number',
+						default: 0,
+						description: '0 = no constraint.',
+					},
+					{
+						displayName: 'Custom Width (mm) Max',
+						name: 'customWidthMmMax',
+						type: 'number',
+						default: 0,
+						description: '0 = no constraint.',
+					},
+					{
+						displayName: 'Custom Height (mm) Min',
+						name: 'customHeightMmMin',
+						type: 'number',
+						default: 0,
+						description: '0 = no constraint.',
+					},
+					{
+						displayName: 'Custom Height (mm) Max',
+						name: 'customHeightMmMax',
+						type: 'number',
+						default: 0,
+						description: '0 = no constraint.',
+					},
+					{
+						displayName: 'Grid Pattern',
+						name: 'gridPattern',
+						type: 'options',
+						default: 'any',
+						description: 'The ruling pattern recorded in the grid object of the metadata.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'None', value: 'none' },
+							{ name: 'Lines', value: 'lines' },
+							{ name: 'Dots', value: 'dots' },
+							{ name: 'Grid', value: 'grid' },
+							{ name: 'Template', value: 'template' },
+						],
+					},
+					{
+						displayName: 'Paper Colour',
+						name: 'paperColor',
+						type: 'options',
+						default: 'any',
+						description: 'Whether a paper colour is recorded (absent = the theme paper).',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Set', value: 'set' },
+							{ name: 'Not Set', value: 'unset' },
+						],
+					},
+					{
+						displayName: 'Pen Snapshots',
+						name: 'penPresence',
+						type: 'options',
+						default: 'any',
+						description: 'Whether pen snapshots travel with the file at all.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'With Pens', value: 'with' },
+							{ name: 'Without Pens', value: 'without' },
+						],
+					},
+					{
+						displayName: 'Pen Tool',
+						name: 'penTools',
+						type: 'multiOptions',
+						default: [],
+						description: 'Keep files whose persisted pens include any of these tools.',
+						options: [
+							{ name: 'Pen', value: 'pen' },
+							{ name: 'Pencil', value: 'pencil' },
+							{ name: 'Calligraphy', value: 'calligraphy' },
+							{ name: 'Speed', value: 'speed' },
+							{ name: 'Taper', value: 'taper' },
+							{ name: 'Highlighter', value: 'highlighter' },
+							{ name: 'Dashed', value: 'dashed' },
+							{ name: 'Eraser', value: 'eraser' },
+						],
+					},
+					{
+						displayName: 'Has Pencil (Graphite) Pen',
+						name: 'penPencil',
+						type: 'options',
+						default: 'any',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Has Pencil Pen', value: 'has' },
+							{ name: 'No Pencil Pen', value: 'none' },
+						],
+					},
+					{
+						displayName: 'Has Translucent-Ink Pen',
+						name: 'penOpacity',
+						type: 'options',
+						default: 'any',
+						description: 'Whether any persisted pen has opacity (translucent ink) enabled.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Has Translucent Pen', value: 'on' },
+							{ name: 'No Translucent Pen', value: 'off' },
+						],
+					},
+					{
+						displayName: 'Theme',
+						name: 'theme',
+						type: 'options',
+						default: 'any',
+						description: 'The appearance of the writing app, from the global snapshot in the metadata.',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'System', value: 'system' },
+							{ name: 'Light', value: 'light' },
+							{ name: 'Dark', value: 'dark' },
+							{ name: 'OLED', value: 'oled' },
+						],
+					},
+					{
+						displayName: 'Finger Draws',
+						name: 'fingerDraws',
+						type: 'options',
+						default: 'any',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'On', value: 'on' },
+							{ name: 'Off', value: 'off' },
+						],
+					},
+					{
+						displayName: 'Detect Shapes',
+						name: 'detectShapes',
+						type: 'options',
+						default: 'any',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'On', value: 'on' },
+							{ name: 'Off', value: 'off' },
+						],
+					},
+					{
+						displayName: 'App Version Contains',
+						name: 'appVersionContains',
+						type: 'string',
+						default: '',
+						description: 'Case-insensitive substring of the app version that wrote the file.',
+					},
+					{
+						displayName: 'Format Version Min',
+						name: 'formatVersionMin',
+						type: 'number',
+						default: 0,
+						description: 'Minimum metadata schema version. 0 = no constraint.',
+					},
+					{
+						displayName: 'Extension Keys',
+						name: 'hasExtensions',
+						type: 'options',
+						default: 'any',
+						description: 'Whether the metadata carries extension keys (unknown or future fields).',
+						options: [
+							{ name: 'Any', value: 'any' },
+							{ name: 'Has Extensions', value: 'set' },
+							{ name: 'No Extensions', value: 'unset' },
+						],
+					},
+				],
 			},
 			{
 				displayName: 'Include Linked / Referenced Files',
@@ -267,6 +649,11 @@ export class Xsaber implements INodeType {
 				default: true,
 				description:
 					'Whether to also resolve and output files linked or referenced inside the note(s)',
+				displayOptions: {
+					hide: {
+						scope: ['xsbList', 'xsbFilter', 'xsbGet'],
+					},
+				},
 			},
 			{
 				displayName: 'Linked Files Output',
@@ -303,6 +690,11 @@ export class Xsaber implements INodeType {
 				default: false,
 				description:
 					'When enabled, connects an OpenAI-compatible Vision AI model to transcribe handwritten notes into computer text',
+				displayOptions: {
+					hide: {
+						scope: ['xsbList', 'xsbFilter', 'xsbGet'],
+					},
+				},
 			},
 			{
 				displayName: 'Vision Model',
@@ -522,12 +914,27 @@ export class Xsaber implements INodeType {
 						message: 'Nextcloud URL, username, password, and xSaber encryption password are required.',
 					};
 				}
+				const identityKey = (data.xsbIdentityKey ?? '').trim();
+				if (identityKey) {
+					try {
+						parseIdentityKey(identityKey);
+					} catch (err) {
+						const xsbErr = err as XsbError;
+						return {
+							status: 'Error',
+							message: xsbErr.hint ? `${xsbErr.message} ${xsbErr.hint}` : xsbErr.message,
+						};
+					}
+				}
 				try {
 					const client = new SaberClient(toDavCred(data), data.encryptionPassword);
 					await client.authenticate();
 					return {
 						status: 'OK',
-						message: 'Connected to Nextcloud WebDAV and verified xSaber encryption password.',
+						message:
+							identityKey
+								? 'Connected to Nextcloud WebDAV, verified the xSaber encryption password, and accepted the .xsb identity key.'
+								: 'Connected to Nextcloud WebDAV and verified xSaber encryption password.',
 					};
 				} catch (err) {
 					return {
@@ -566,18 +973,53 @@ export class Xsaber implements INodeType {
 					})),
 				};
 			},
+			async listXsbFiles(
+				this: ILoadOptionsFunctions,
+				filter?: string,
+			): Promise<INodeListSearchResult> {
+				const cred = (await this.getCredentials('xsaberApi')) as unknown as XsaberApiCredentials;
+				const client = new XsbClient(toDavCred(cred));
+				const files = await client.listXsbFiles({
+					folderPath: '/',
+					recursive: true,
+					includeArchived: true,
+				});
+				const q = (filter ?? '').trim().toLowerCase();
+				const filtered = q
+					? files.filter((f) => f.path.toLowerCase().includes(q))
+					: files;
+				return {
+					results: filtered.map((f) => ({
+						name: f.path,
+						value: f.path,
+					})),
+				};
+			},
 			async listFolders(
 				this: ILoadOptionsFunctions,
 				filter?: string,
 			): Promise<INodeListSearchResult> {
 				const cred = (await this.getCredentials('xsaberApi')) as unknown as XsaberApiCredentials;
-				const client = new SaberClient(toDavCred(cred), cred.encryptionPassword);
-				const folders = await client.listFolders({
-					includeArchived: true,
-					includeLinked: false,
-				});
+				const folders = new Set<string>();
+				try {
+					const client = new SaberClient(toDavCred(cred), cred.encryptionPassword);
+					for (const f of await client.listFolders({
+						includeArchived: true,
+						includeLinked: false,
+					})) {
+						folders.add(f);
+					}
+				} catch {
+					// No legacy index (an .xsb-only account): the folder list comes from the
+					// .xsb side alone, which walks the plaintext folder tree.
+				}
+				const xsbClient = new XsbClient(toDavCred(cred));
+				for (const f of await xsbClient.listFolders({ includeArchived: true })) {
+					folders.add(f);
+				}
+				const all = [...folders].sort((a, b) => a.localeCompare(b));
 				const q = (filter ?? '').trim().toLowerCase();
-				const filtered = q ? folders.filter((f) => f.toLowerCase().includes(q)) : folders;
+				const filtered = q ? all.filter((f) => f.toLowerCase().includes(q)) : all;
 				return {
 					results: filtered.map((f) => ({
 						name: f,
@@ -592,6 +1034,7 @@ export class Xsaber implements INodeType {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
 		const clientCache = new Map<string, SaberClient>();
+		const xsbClientCache = new Map<string, XsbClient>();
 
 		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
 			try {
@@ -607,17 +1050,6 @@ export class Xsaber implements INodeType {
 				}
 
 				const scope = this.getNodeParameter('scope', itemIndex) as Scope;
-				const outputFormat = this.getNodeParameter('outputFormat', itemIndex) as OutputFormat;
-				const includeLinkedFiles = this.getNodeParameter(
-					'includeLinkedFiles',
-					itemIndex,
-					true,
-				) as boolean;
-				const linkedFilesMode = includeLinkedFiles
-					? (this.getNodeParameter('linkedFilesMode', itemIndex, 'sameFormat') as LinkedFilesMode)
-					: 'sameFormat';
-
-				const enableOcr = this.getNodeParameter('enableOcr', itemIndex, false) as boolean;
 				const options = this.getNodeParameter('options', itemIndex, {}) as IDataObject;
 
 				const binaryPropertyName =
@@ -643,6 +1075,100 @@ export class Xsaber implements INodeType {
 						? options.ocrMaxTokens
 						: undefined;
 
+				// --- .xsb (xSaber Bundle) operations: metadata listing, filtering and reading ---
+				if (XSB_SCOPES.includes(scope)) {
+					const xsbCacheKey = `${xsaberCred.nextcloudUrl}\0${xsaberCred.username}\0${xsaberCred.password}\0${xsaberCred.xsbIdentityKey ?? ''}`;
+					let xsbClient = xsbClientCache.get(xsbCacheKey);
+					if (!xsbClient) {
+						xsbClient = new XsbClient(toDavCred(xsaberCred), xsaberCred.xsbIdentityKey ?? '');
+						xsbClientCache.set(xsbCacheKey, xsbClient);
+					}
+					// A clean, actionable failure before any download when the key is missing or unusable.
+					xsbClient.requireIdentityKey();
+
+					if (scope === 'xsbGet') {
+						const rawPath = getResourceLocatorValue(
+							this.getNodeParameter('xsbFilePath', itemIndex),
+						);
+						if (!rawPath) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'An .xsb file path is required for the "Get .xsb File" operation.',
+								{ itemIndex },
+							);
+						}
+						const opened: XsbFileContents = await xsbClient.readXsbFileByPath(rawPath);
+						const bodyFileName = `${opened.entry.stem}.bundle`;
+						const binary: Record<string, IBinaryData> = {};
+						if (opened.body) {
+							binary[binaryPropertyName] = await this.helpers.prepareBinaryData(
+								opened.body,
+								bodyFileName,
+								'application/zip',
+							);
+						}
+						returnData.push({
+							json: {
+								...(describeXsbFile(opened.entry, opened.metadata) as IDataObject),
+								format: 'xsb-body',
+								bodyFileName,
+								bodySizeBytes: opened.body?.length ?? 0,
+								container: {
+									version: opened.header.version,
+									kemId: opened.header.kemId,
+									kdfId: opened.header.kdfId,
+									aeadId: opened.header.aeadId,
+								},
+							},
+							binary,
+							pairedItem: { item: itemIndex },
+						});
+						continue;
+					}
+
+					const rawFolder = getResourceLocatorValue(
+						this.getNodeParameter('folderPath', itemIndex),
+						);
+						const folderPath = normalizeFolderPath(rawFolder);
+						const files = await xsbClient.listXsbFiles({
+							folderPath,
+							recursive: includeSubfolders,
+							includeArchived,
+						});
+						const read: XsbFileContents[] = [];
+						for (const entry of files) {
+							read.push(await xsbClient.readXsbFile(entry, { withBody: false }));
+						}
+
+						const filters: XsbFilterSpec =
+							scope === 'xsbFilter'
+								? (this.getNodeParameter('xsbFilters', itemIndex, {}) as XsbFilterSpec)
+								: {};
+						const matching =
+							scope === 'xsbFilter'
+								? read.filter((file) => matchesXsbFilters(file.metadata, filters))
+								: read;
+
+						for (const file of matching) {
+							returnData.push({
+								json: describeXsbFile(file.entry, file.metadata) as IDataObject,
+								pairedItem: { item: itemIndex },
+							});
+						}
+						continue;
+					}
+
+				const outputFormat = this.getNodeParameter('outputFormat', itemIndex) as OutputFormat;
+				const includeLinkedFiles = this.getNodeParameter(
+					'includeLinkedFiles',
+					itemIndex,
+					true,
+				) as boolean;
+				const linkedFilesMode = includeLinkedFiles
+					? (this.getNodeParameter('linkedFilesMode', itemIndex, 'sameFormat') as LinkedFilesMode)
+					: 'sameFormat';
+
+				const enableOcr = this.getNodeParameter('enableOcr', itemIndex, false) as boolean;
 				let ocrCred: XsaberOcrCredentials | undefined;
 				let ocrModel = '';
 				let ocrTarget: OcrTarget = 'all';

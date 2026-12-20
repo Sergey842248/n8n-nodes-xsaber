@@ -6,7 +6,11 @@ import type { IAuthenticateGeneric, ICredentialType, INodeProperties } from 'n8n
  *
  * xSaber uses a dual-password system:
  *  - the Nextcloud password only guards the WebDAV connection
- *  - the encryption password is what actually protects the notes
+ *  - the encryption password is what actually protects the legacy (.sba) notes
+ *
+ * `.xsb` (xSaber Bundle) files are post-quantum encrypted instead, keyed to the device's
+ * ML-KEM-768 identity: reading them needs that identity's *private* key, which the device
+ * exports from its identity file (`files/xsb_identity.kem`) — see the xsbIdentityKey field.
  */
 export class XsaberApi implements ICredentialType {
 	name = 'xsaberApi';
@@ -48,7 +52,18 @@ export class XsaberApi implements ICredentialType {
 			typeOptions: { password: true },
 			default: '',
 			required: true,
-			hint: 'The encryption password you chose the first time you logged into xSaber. It is NOT your Nextcloud password. Without it the notes cannot be decrypted.',
+			hint: 'The encryption password you chose the first time you logged into xSaber. It is NOT your Nextcloud password. Without it no .sbe note can be decrypted (its key is derived from this password).',
+		},
+		{
+			displayName: 'xSaber .xsb Identity Key',
+			name: 'xsbIdentityKey',
+			type: 'string',
+			typeOptions: { password: true },
+			default: '',
+			required: false,
+			placeholder: '4800-character hex (2400-byte ML-KEM-768 private key)',
+			hint:
+				'Only needed for .xsb (xSaber Bundle) operations. The ML-KEM-768 *private* half of the device identity that wrote the .xsb files, exported from the device identity file (files/xsb_identity.kem in xSaber) as unbroken hex (4800 characters). .xsb files are keyed to the identity that wrote them: without this key they cannot be opened, and the app cannot export the key — it lives in the device keystore.',
 		},
 	];
 

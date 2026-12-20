@@ -1,11 +1,21 @@
 /**
  * High-level client for reading, decrypting, and navigating Saber notes
  * stored on a Nextcloud server.
+ *
+ * Saber's `.sbe` files are encrypted with a key derived from the xSaber encryption password
+ * alone (`lib/crypto.ts`), so a note does not need `Saber/config.sbc` to be readable. The `.sbc`
+ * only carries the IV (and, for diagnostics, the stored key): when it is missing or unreadable
+ * the client falls back to the IV xSaber writes its own files with (`xsbIv` in `lib/crypto.ts`),
+ * which is what the app has always written its files with. A note encrypted with a random IV is
+ * the one case that cannot be recovered, and that is reported per file — never as
+ * "config.sbc could not be downloaded".
  */
 import {
 	decryptConfig,
 	decryptFileBytes,
 	decryptPathHex,
+	derivePasswordKey,
+	SABER_FALLBACK_IV,
 	SaberCryptoError,
 	type SaberKeyMaterial,
 } from '../crypto';
@@ -21,6 +31,7 @@ import type { AssetMap } from './render';
 
 export const SABER_ROOT_DIR = 'Saber';
 export const SABER_CONFIG_PATH = `${SABER_ROOT_DIR}/config.sbc`;
+export const XSB_DIR = 'xSaber';
 
 export interface RemoteNoteIndexEntry {
 	/** Extension-less local path, e.g. `/School/Math` or `/Note`. */
@@ -127,21 +138,59 @@ export class SaberClient {
 		this.dav = new WebDavClient(davCred);
 	}
 
-	/** Fetch `Saber/config.sbc` and verify the Saber encryption password. */
+	/**
+	 * Derive the key material for this server.
+	 *
+	 * `Saber/config.sbc` is only read for its IV (and, for diagnostics, its stored key). A missing
+	 * or unreadable `.sbc` is not fatal: the notes are still readable because they were encrypted
+	 * with `passwordKey` (SHA-256 of the encryption password and Saber's salt) plus the IV, and
+	 * xSaber writes its own files with the all-zero IV. Only a wrong password, or a file that
+	 * carries a random IV, makes a note unreadable — and that is reported per file.
+	 */
 	async authenticate(): Promise<SaberKeyMaterial> {
 		if (this.keyMaterial) return this.keyMaterial;
 
-		let configBuf: Buffer;
+		const passwordKey = derivePasswordKey(this.encryptionPassword);
+
+		let configBuf: Buffer | null = null;
 		try {
 			configBuf = await this.dav.get(SABER_CONFIG_PATH);
 		} catch (err) {
-			throw new Error(
-				`Could not download "${SABER_CONFIG_PATH}" from Nextcloud. Make sure Saber sync has been initialized and the Nextcloud URL/credentials are correct. (${(err as Error).message})`,
+			// Expected once the notes have migrated to .xsb (or the folder was deleted):
+			// the .sbe files do not need this file. Report it in the key material, not as a failure.
+			console.debug(
+				`[xSaber] ${SABER_CONFIG_PATH} is not available (${(err as Error).message}); falling back to the default IV.`,
 			);
 		}
 
-		const configJson = configBuf.toString('utf8');
-		this.keyMaterial = decryptConfig(configJson, this.encryptionPassword);
+		if (configBuf !== null && configBuf.length > 0) {
+			try {
+				const material = decryptConfig(configBuf.toString('utf8'), this.encryptionPassword);
+				this.keyMaterial = { ...material, ivFallback: false };
+				return this.keyMaterial;
+			} catch (err) {
+				// A `.sbc` that carries a password check and fails to decrypt means the encryption
+				// password is wrong — that stays a hard error, every file is encrypted with it.
+				if (err instanceof SaberCryptoError && err.code === 'SABER_WRONG_PASSWORD') throw err;
+				// A config.sbc that cannot be parsed at all (truncated upload, unrelated file) is
+				// not usable, but it is not proof about the password either: fall back and let the
+				// first note say whether the password is right.
+				console.debug(`[xSaber] ${SABER_CONFIG_PATH} is not usable (${(err as Error).message}); falling back to the default IV.`);
+			}
+		}
+
+		// No usable `.sbc`: the key material is the password key plus the default IV. A wrong
+		// password is caught lazily, on the first file the user opens — the folder listing alone
+		// cannot tell a wrong password from a folder that holds no notes.
+
+		this.keyMaterial = {
+			passwordKey,
+			iv: SABER_FALLBACK_IV,
+			storedKey: null,
+			config: null,
+			ivFallback: true,
+		};
+		console.debug('[xSaber] SaberClient: no usable Saber/config.sbc; using the password key and the default IV.');
 		return this.keyMaterial;
 	}
 
@@ -155,6 +204,9 @@ export class SaberClient {
 		const noteMap = new Map<string, RemoteNoteIndexEntry>();
 		const sidecars: Array<{ localPath: string; entry: DavEntry }> = [];
 		const folderSet = new Set<string>(['/']);
+		// `.sbe` files that cannot be decrypted with any IV the client knows. They stay out of the
+		// index and are reported by the loaders as individual failures.
+		const undecryptable = new Set<string>();
 
 		for (const entry of entries) {
 			if (entry.isCollection) continue;
@@ -166,8 +218,8 @@ export class SaberClient {
 			let localPath: string;
 			try {
 				localPath = normalizeLocalPath(decryptPathHex(hex, km.passwordKey, km.iv));
-			} catch (err) {
-				if (err instanceof SaberCryptoError) continue;
+			} catch {
+				undecryptable.add(entry.path);
 				continue;
 			}
 
@@ -307,7 +359,9 @@ export class SaberClient {
 		const entry = typeof noteOrPath === 'string' ? await this.findNote(noteOrPath) : noteOrPath;
 		const noteBytes = await this.downloadDecryptedFile(entry.localPath, entry.remotePath);
 		if (noteBytes.length === 0) {
-			throw new Error(`Saber note "${entry.localPath}" is empty or deleted on Nextcloud.`);
+			throw new Error(
+				`Saber note "${entry.localPath}" is empty or deleted on Nextcloud, or its file cannot be decrypted with the configured encryption password.`,
+			);
 		}
 		const note = parseNote(noteBytes, entry.localPath);
 
