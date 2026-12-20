@@ -323,8 +323,18 @@ export class SaberClient {
 		const recursive = options.recursive ?? true;
 
 		return idx.notes.filter((note) => {
-			if (!options.includeArchived && hasPathSegment(note.folder, 'Archived')) return false;
-			if (!options.includeLinked && hasPathSegment(note.folder, 'Linked')) return false;
+			// A folder the user picked explicitly (even an archived/linked one) always yields
+			// its own notes; the Archived/Linked exclusion applies to subfolders below it.
+			const relativeFolder =
+				targetFolder === '/'
+					? note.folder
+					: note.folder === targetFolder
+						? ''
+						: note.folder.startsWith(`${targetFolder}/`)
+							? note.folder.slice(targetFolder.length)
+							: note.folder;
+			if (!options.includeArchived && hasPathSegment(relativeFolder, 'Archived')) return false;
+			if (!options.includeLinked && hasPathSegment(relativeFolder, 'Linked')) return false;
 
 			if (targetFolder === '/') {
 				return recursive ? true : note.folder === '/';

@@ -118,6 +118,12 @@ function inRange(value: number, min: number | undefined, max: number | undefined
 	return true;
 }
 
+/** A maximum filter value; 0 (the field default) and absent mean "no constraint". */
+function maxBound(value: unknown): number | undefined {
+	const n = num(value);
+	return n !== undefined && n > 0 ? n : undefined;
+}
+
 function matchesRuling(pageType: string | null, want: string): boolean {
 	if (isAny(want)) return true;
 	if (want === 'template') return pageType !== null && !isKnownGridPattern(pageType);
@@ -151,13 +157,13 @@ export function matchesXsbFilters(meta: XsbMetadata, spec: XsbFilterSpec = {}): 
 	if (modifiedBefore !== undefined && meta.modified > modifiedBefore) return false;
 
 	// sizes and counts
-	if (!inRange(meta.sizeBytes, num(spec.sizeBytesMin), num(spec.sizeBytesMax))) return false;
-	if (!inRange(meta.pageCount, num(spec.pageCountMin), num(spec.pageCountMax))) return false;
+	if (!inRange(meta.sizeBytes, num(spec.sizeBytesMin), maxBound(spec.sizeBytesMax))) return false;
+	if (!inRange(meta.pageCount, num(spec.pageCountMin), maxBound(spec.pageCountMax))) return false;
 	if (
 		!inRange(
 			meta.customWidthMm,
 			num(spec.customWidthMmMin),
-			num(spec.customWidthMmMax),
+			maxBound(spec.customWidthMmMax),
 		)
 	) {
 		return false;
@@ -166,7 +172,7 @@ export function matchesXsbFilters(meta: XsbMetadata, spec: XsbFilterSpec = {}): 
 		!inRange(
 			meta.customHeightMm,
 			num(spec.customHeightMmMin),
-			num(spec.customHeightMmMax),
+			maxBound(spec.customHeightMmMax),
 		)
 	) {
 		return false;

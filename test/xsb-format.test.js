@@ -699,3 +699,77 @@ test('XSB node surface: the three .xsb operations and the identity key credentia
 	assert.equal(identityKey.required, false);
 	assert.match(identityKey.hint, /xsb_identity\.kem/);
 });
+test('XSB filters: 0 in a maximum field means no constraint (n8n collection defaults)', () => {
+	assert.equal(
+		passes(FULL_META, {
+			sizeBytesMin: 0,
+			sizeBytesMax: 0,
+			pageCountMin: 0,
+			pageCountMax: 0,
+			customWidthMmMin: 0,
+			customWidthMmMax: 0,
+			customHeightMmMin: 0,
+			customHeightMmMax: 0,
+			formatVersionMin: 0,
+		}),
+		true,
+	);
+});
+
+test('XSB listing: an explicitly selected Archived folder yields its xsb files', async () => {
+	const http = require('node:http');
+	const { XsbClient } = require('../dist/lib/xsb/client');
+	const davPrefix = '/remote.php/dav/files/u/';
+	const dirs = new Set(['', 'Archive', 'Archive/Archived', 'Archive/Archived/Sub', 'Archive/Archived/Archived']);
+	const files = new Map([
+		['Archive/Archived/note.xsb', Buffer.from('1234')],
+		['Archive/Archived/Sub/deep.xsb', Buffer.from('12345')],
+		['Archive/Archived/Archived/hidden.xsb', Buffer.from('123456')],
+	]);
+	const server = http.createServer((req, res) => {
+		const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+		const rel = pathname.slice(davPrefix.length).replace(/\/+$/, '');
+		if (req.method !== 'PROPFIND' || !dirs.has(rel)) {
+			res.writeHead(404);
+			res.end();
+			return;
+		}
+		const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+		const responses = [
+			`<d:response><d:href>${davPrefix}${rel ? `${rel}/` : ''}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
+		];
+		for (const d of dirs) {
+			if (d === '' || d === rel || parentOf(d) !== rel) continue;
+			responses.push(
+				`<d:response><d:href>${davPrefix}${d}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
+			);
+		}
+		for (const [p, buf] of files) {
+			if (parentOf(p) !== rel) continue;
+			responses.push(
+				`<d:response><d:href>${davPrefix}${p}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>${buf.length}</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
+			);
+		}
+		res.writeHead(207, { 'Content-Type': 'application/xml' });
+		res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${responses.join('')}</d:multistatus>`);
+	});
+	await new Promise((r) => server.listen(0, '127.0.0.1', r));
+	try {
+		const client = new XsbClient({
+			baseUrl: `http://127.0.0.1:${server.address().port}`,
+			username: 'u',
+			password: 'p',
+		});
+		const listed = await client.listXsbFiles({
+			folderPath: '/Archive/Archived',
+			recursive: true,
+			includeArchived: false,
+		});
+		assert.deepEqual(
+			listed.map((f) => f.path),
+			['Archive/Archived/note.xsb', 'Archive/Archived/Sub/deep.xsb'],
+		);
+	} finally {
+		await new Promise((r) => server.close(r));
+	}
+});

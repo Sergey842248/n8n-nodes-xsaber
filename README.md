@@ -13,7 +13,7 @@ An [n8n](https://n8n.io/) community node for **[xSaber](https://github.com/Serge
 - **Flexible Export Scopes**:
   - **Single Page**: Export one specific page from a note.
   - **Whole Document**: Export a full note (or a custom page range like `1, 3-5`).
-  - **Folder (All Documents)**: Export every note in a Nextcloud folder (optionally including subfolders and archived notes).
+  - **Folder (All Documents)**: Export every legacy Saber note in a Nextcloud folder (optionally including subfolders and archived notes). `.xsb` files in the folder are also read and returned as decrypted bundles (metadata JSON + `.bundle` binary), so an `.xsb`-only folder is never empty.
 - **Multiple Output Formats**:
   - **PDF (`.pdf`)**: Vector strokes, shapes, highlighter blend mode, Quill rich text, embedded images, and embedded PDFs.
   - **PNG (`.png`)**: High-resolution rasterization per page (up to `4096px` on the longest side by default).

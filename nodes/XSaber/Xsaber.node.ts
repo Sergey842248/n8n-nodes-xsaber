@@ -153,7 +153,8 @@ export class Xsaber implements INodeType {
 					{
 						name: 'Folder (All Documents)',
 						value: 'folder',
-						description: 'Export all xSaber documents in a Nextcloud folder',
+						description:
+							'Export all legacy Saber notes in a Nextcloud folder; .xsb files in it are returned as decrypted bundles',
 					},
 					{
 						name: 'List .xsb Files',
@@ -1056,6 +1057,36 @@ export class Xsaber implements INodeType {
 					typeof options.binaryPropertyName === 'string' && options.binaryPropertyName.trim()
 						? options.binaryPropertyName.trim()
 						: 'data';
+
+				/** Output one opened .xsb file: its metadata JSON plus its decrypted body binary. */
+				const pushXsbBodyItem = async (opened: XsbFileContents, extra: IDataObject = {}) => {
+					const bodyFileName = `${opened.entry.stem}.bundle`;
+					const binary: Record<string, IBinaryData> = {};
+					if (opened.body) {
+						binary[binaryPropertyName] = await this.helpers.prepareBinaryData(
+							opened.body,
+							bodyFileName,
+							'application/zip',
+						);
+					}
+					returnData.push({
+						json: {
+							...(describeXsbFile(opened.entry, opened.metadata) as IDataObject),
+							format: 'xsb-body',
+							bodyFileName,
+							bodySizeBytes: opened.body?.length ?? 0,
+							container: {
+								version: opened.header.version,
+								kemId: opened.header.kemId,
+								kdfId: opened.header.kdfId,
+								aeadId: opened.header.aeadId,
+							},
+							...extra,
+						},
+						binary,
+						pairedItem: { item: itemIndex },
+					});
+				};
 				const includeSubfolders = options.includeSubfolders !== false;
 				const includeArchived = Boolean(options.includeArchived);
 				const includeLinkedFolderNotes = Boolean(options.includeLinkedFolderNotes);
@@ -1098,31 +1129,7 @@ export class Xsaber implements INodeType {
 							);
 						}
 						const opened: XsbFileContents = await xsbClient.readXsbFileByPath(rawPath);
-						const bodyFileName = `${opened.entry.stem}.bundle`;
-						const binary: Record<string, IBinaryData> = {};
-						if (opened.body) {
-							binary[binaryPropertyName] = await this.helpers.prepareBinaryData(
-								opened.body,
-								bodyFileName,
-								'application/zip',
-							);
-						}
-						returnData.push({
-							json: {
-								...(describeXsbFile(opened.entry, opened.metadata) as IDataObject),
-								format: 'xsb-body',
-								bodyFileName,
-								bodySizeBytes: opened.body?.length ?? 0,
-								container: {
-									version: opened.header.version,
-									kemId: opened.header.kemId,
-									kdfId: opened.header.kdfId,
-									aeadId: opened.header.aeadId,
-								},
-							},
-							binary,
-							pairedItem: { item: itemIndex },
-						});
+						await pushXsbBodyItem(opened);
 						continue;
 					}
 
@@ -1436,6 +1443,7 @@ export class Xsaber implements INodeType {
 
 				// 1. Resolve primary target note(s)
 				const targets: Array<{ loaded: LoadedNote; pageIndices: number[] }> = [];
+				let folderScopePath: string | null = null;
 
 				if (scope === 'page') {
 					const notePath = getResourceLocatorValue(this.getNodeParameter('notePath', itemIndex));
@@ -1470,6 +1478,7 @@ export class Xsaber implements INodeType {
 						this.getNodeParameter('folderPath', itemIndex),
 					);
 					const folderPath = normalizeFolderPath(rawFolder);
+					folderScopePath = folderPath;
 					const entries = await client.listNotes({
 						folderPath,
 						recursive: includeSubfolders,
@@ -1603,6 +1612,27 @@ export class Xsaber implements INodeType {
 									pairedItem: { item: itemIndex },
 								});
 							}
+						}
+					}
+				}
+
+				// 3. Folder scope also reads .xsb files in the chosen folder and hands out their
+				// decrypted bundles, so an .xsb-only folder does not come back empty.
+				if (scope === 'folder' && folderScopePath !== null) {
+					const xsbFolderClient = new XsbClient(
+						toDavCred(xsaberCred),
+						xsaberCred.xsbIdentityKey ?? '',
+					);
+					const xsbFiles = await xsbFolderClient.listXsbFiles({
+						folderPath: folderScopePath,
+						recursive: includeSubfolders,
+						includeArchived,
+					});
+					if (xsbFiles.length > 0) {
+						xsbFolderClient.requireIdentityKey();
+						for (const entry of xsbFiles) {
+							const opened = await xsbFolderClient.readXsbFile(entry, { withBody: true });
+							await pushXsbBodyItem(opened, { isXsb: true });
 						}
 					}
 				}

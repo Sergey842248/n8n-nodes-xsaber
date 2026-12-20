@@ -107,7 +107,17 @@ export class XsbClient {
 			// A remotely deleted file is a 0-byte placeholder, as in Saber's index.
 			if (entry.size !== undefined && entry.size <= 0) continue;
 			const xsb = toXsbEntry(entry);
-			if (!includeArchived && hasPathSegment(xsb.folder, 'Archived')) continue;
+			// "Archived" hides archived subfolders, but a folder the user picked explicitly
+			// (even an archived one) always yields its own files.
+			const relativeFolder =
+				folderPath === '/'
+					? xsb.folder
+					: xsb.folder === folderPath
+						? ''
+						: xsb.folder.startsWith(`${folderPath}/`)
+							? xsb.folder.slice(folderPath.length)
+							: xsb.folder;
+			if (!includeArchived && hasPathSegment(relativeFolder, 'Archived')) continue;
 			out.push(xsb);
 		}
 		return out.sort((a, b) => a.localPath.localeCompare(b.localPath));
