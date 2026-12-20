@@ -13,11 +13,11 @@ An [n8n](https://n8n.io/) community node for **[xSaber](https://github.com/Serge
 - **Flexible Export Scopes**:
   - **Single Page**: Export one specific page from a note.
   - **Whole Document**: Export a full note (or a custom page range like `1, 3-5`).
-  - **Folder (All Documents)**: Export every legacy Saber note in a Nextcloud folder (optionally including subfolders and archived notes). `.xsb` files in the folder are also read and returned as decrypted bundles (metadata JSON + `.bundle` binary), so an `.xsb`-only folder is never empty.
+  - **Folder (All Documents)**: Export every note in a Nextcloud folder (optionally including subfolders and archived notes). `.xsb` files in the folder are decrypted and rendered in the selected output format (PNG/PDF/SBA) just like legacy notes, so an `.xsb`-only folder is never empty.
 - **Multiple Output Formats**:
   - **PDF (`.pdf`)**: Vector strokes, shapes, highlighter blend mode, Quill rich text, embedded images, and embedded PDFs.
   - **PNG (`.png`)**: High-resolution rasterization per page (up to `4096px` on the longest side by default).
-  - **SBA (`.sba`)**: Self-contained legacy Saber `.sba` ZIP archive (`main.sbn2` + assets) ready to re-import into Saber.
+  - **SBA (`.sba`)**: Self-contained legacy Saber `.sba` ZIP archive (`main.sbn2` + assets) ready to re-import into Saber. For `.xsb` files this is a best-effort conversion (text positions are not preserved).
 - **Linked / Referenced Files**:
   - Automatically resolves legacy Saber `.link` cards (notes stored in `Linked/`) and external PDF references (`epdf`), recursively.
   - Output linked files either in the selected export format (`PDF`/`PNG`/`SBA`), as their original embedded file (e.g. raw `.pdf` / `.png`), or both.

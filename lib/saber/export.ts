@@ -29,6 +29,7 @@ import {
 	buildPageRender,
 	primitivesToSvg,
 	type AssetMap,
+	type PageRender,
 	type PrimImage,
 	type Rgba,
 } from './render';
@@ -153,7 +154,14 @@ export function renderPagePng(
 		externalPdfs: options.externalPdfs,
 		showPageIndicator: options.showPageIndicator,
 	});
+	return renderPageRenderPng(render, options);
+}
 
+/** Render an already-built page display list to a high-resolution PNG buffer. */
+export function renderPageRenderPng(
+	render: PageRender,
+	options: PngExportOptions = {},
+): RenderedPng {
 	const maxPixels = options.maxPixels && options.maxPixels > 0 ? options.maxPixels : MAX_PNG_PIXELS;
 	const longestSide = Math.max(render.width, render.height, 1);
 	const ratio = maxPixels / longestSide;
@@ -224,6 +232,25 @@ export async function exportNoteToPdf(
 	note: SaberNote,
 	options: PdfExportOptions = {},
 ): Promise<Buffer> {
+	const indices = resolveExportPageIndices(note, {
+		pageIndices: options.pageIndices,
+		skipEmptyTrailingPage: options.skipEmptyTrailingPage,
+	});
+	const renders = indices.map((pageIndex) =>
+		buildPageRender(note, pageIndex, {
+			assets: options.assets,
+			externalPdfs: options.externalPdfs,
+			showPageIndicator: options.showPageIndicator,
+		}),
+	);
+	return exportPageRendersToPdf(renders, options);
+}
+
+/** Export already-built page display lists as a PDF buffer. */
+export async function exportPageRendersToPdf(
+	renders: PageRender[],
+	options: { title?: string } = {},
+): Promise<Buffer> {
 	const pdfDoc = await PDFDocument.create();
 	if (options.title) pdfDoc.setTitle(options.title);
 	pdfDoc.setCreator('n8n-nodes-xsaber');
@@ -285,18 +312,7 @@ export async function exportNoteToPdf(
 		}
 	};
 
-	const indices = resolveExportPageIndices(note, {
-		pageIndices: options.pageIndices,
-		skipEmptyTrailingPage: options.skipEmptyTrailingPage,
-	});
-
-	for (const pageIndex of indices) {
-		const render = buildPageRender(note, pageIndex, {
-			assets: options.assets,
-			externalPdfs: options.externalPdfs,
-			showPageIndicator: options.showPageIndicator,
-		});
-
+	for (const render of renders) {
 		const page: PDFPage = pdfDoc.addPage([render.width, render.height]);
 		const pageHeight = render.height;
 

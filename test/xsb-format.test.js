@@ -23,7 +23,13 @@ const { parseXsbMetadata } = require('../dist/lib/xsb/metadata');
 const { matchesXsbFilters } = require('../dist/lib/xsb/filters');
 const { describeXsbFile } = require('../dist/lib/xsb/describe');
 const { readXsbBundle, readXsbMetadata } = require('../dist/lib/xsb/reader');
-const { zip } = require('../dist/lib/zip');
+const { zip, unzip } = require('../dist/lib/zip');
+const { parseXnbBody, buildXnbPageRenders, xnbToSaberNote } = require('../dist/lib/xsb/xnb');
+const {
+	renderPageRenderPng,
+	exportPageRendersToPdf,
+	exportNoteToSba,
+} = require('../dist/lib/saber/export');
 
 // --- a synthetic .xsb writer, byte for byte what the app writes (§2-§5 of the format spec) ---
 
@@ -699,6 +705,140 @@ test('XSB node surface: the three .xsb operations and the identity key credentia
 	assert.equal(identityKey.required, false);
 	assert.match(identityKey.hint, /xsb_identity\.kem/);
 });
+// --- rendering a .xsb body in the selected output format ---
+
+const TINY_PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+	'base64',
+);
+
+function xnoteBody() {
+	const manifest = {
+		format: 'xnote',
+		version: 1,
+		writer: 67,
+		dpi: 150,
+		has_pdf: false,
+		pages: [
+			{
+				width: 400,
+				height: 600,
+				items: [
+					{
+						kind: 'stroke',
+						tool: 'pen',
+						config: {
+							base_width: 4,
+							pressure_enabled: true,
+							pressure_min_factor: 0.4,
+							rgba: [10, 20, 30, 255],
+						},
+						samples: [
+							[20, 20, 0.5],
+							[100, 80, 0.8],
+							[200, 120, 0.5],
+						],
+					},
+					{
+						kind: 'shape',
+						shape: 'rectangle',
+						start: [250, 40],
+						end: [350, 140],
+						stroke_rgba: [255, 0, 0, 255],
+						stroke_width: 3,
+						fill_rgba: [255, 255, 0, 128],
+					},
+					{
+						kind: 'text',
+						pos: [30, 200],
+						width: 200,
+						text: 'Hello world',
+						rgba: [0, 0, 0, 255],
+						point_size: 13,
+					},
+					{
+						kind: 'image',
+						asset: 'assets/image-000.png',
+						rect: [30, 300, 64, 64],
+						src_w: 1,
+						src_h: 1,
+					},
+				],
+			},
+		],
+	};
+	return zip([
+		{ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') },
+		{ name: 'assets/image-000.png', data: TINY_PNG },
+	]);
+}
+
+test('XSB render: a readable .xnote body becomes PNG, PDF and SBA instead of a raw bundle', async () => {
+	const identity = await generateIdentity();
+	const file = await buildXsb({
+		metadata: { ...FULL_META, type: 'note', page_count: 1 },
+		body: xnoteBody(),
+		keyPair: identity,
+	});
+	const bundle = await readXsbBundle(file, identityHex(identity));
+	const doc = parseXnbBody(bundle.body);
+	assert.equal(doc.format, 'xnote');
+	assert.equal(doc.pages.length, 1);
+
+	const renders = buildXnbPageRenders(doc, { paperColor: [250, 248, 240, 255] });
+	assert.equal(renders.length, 1);
+	assert.equal(renders[0].width, 400);
+	assert.ok(renders[0].primitives.some((p) => p.kind === 'image'));
+	assert.ok(renders[0].primitives.filter((p) => p.kind === 'path').length >= 3);
+	assert.ok(renders[0].primitives.some((p) => p.kind === 'text' && p.text.includes('Hello')));
+
+	const png = renderPageRenderPng(renders[0], { maxPixels: 800 });
+	assert.equal(png.png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+	assert.equal(png.width, 533);
+	assert.equal(png.height, 800);
+
+	const pdf = await exportPageRendersToPdf(renders, { title: 'Test' });
+	assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+
+	const { note, assets } = xnbToSaberNote(doc);
+	const sba = exportNoteToSba(note, { assets });
+	assert.ok(unzip(sba).has('main.sbn2'));
+});
+
+test('XSB render: an .xcanvas body renders as one page, and unknown bodies fall back', () => {
+	const canvas = {
+		format: 'xcanvas',
+		version: 1,
+		dpi: 150,
+		background: { pattern: 'grid', pattern_color: [150, 150, 150, 128], spacing: 64 },
+		items: [
+			{
+				kind: 'stroke',
+				tool: 'pen',
+				config: { base_width: 3, rgba: [0, 0, 0, 255] },
+				samples: [
+					[-100, -50, 0.5],
+					[50, 80, 0.5],
+				],
+			},
+		],
+	};
+	const doc = parseXnbBody(zip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify(canvas)) }]));
+	assert.equal(doc.format, 'xcanvas');
+	assert.equal(doc.pages.length, 1);
+	const renders = buildXnbPageRenders(doc);
+	assert.equal(renders.length, 1);
+	assert.ok(renders[0].width >= 200 && renders[0].height >= 200);
+	const png = renderPageRenderPng(renders[0], { maxPixels: 512 });
+	assert.equal(png.png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+	assert.equal(parseXnbBody(Buffer.from('not a zip')), null);
+	assert.equal(
+		parseXnbBody(zip([{ name: 'manifest.json', data: Buffer.from('{"format":"book"}') }])),
+		null,
+	);
+});
+
 test('XSB filters: 0 in a maximum field means no constraint (n8n collection defaults)', () => {
 	assert.equal(
 		passes(FULL_META, {

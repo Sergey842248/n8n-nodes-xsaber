@@ -24,8 +24,10 @@ import {
 import {
 	exportNoteToPdf,
 	exportNoteToSba,
+	exportPageRendersToPdf,
 	parsePageSelection,
 	renderPagePng,
+	renderPageRenderPng,
 	resolveExportPageIndices,
 } from '../../lib/saber/export';
 import { allPages, isPageEmpty } from '../../lib/saber/note';
@@ -35,6 +37,7 @@ import { parseIdentityKey } from '../../lib/xsb/crypto';
 import { describeXsbFile } from '../../lib/xsb/describe';
 import { matchesXsbFilters, type XsbFilterSpec } from '../../lib/xsb/filters';
 import { XsbError } from '../../lib/xsb/format';
+import { buildXnbPageRenders, parseXnbBody, xnbToSaberNote } from '../../lib/xsb/xnb';
 
 type Scope = 'page' | 'document' | 'folder' | 'xsbList' | 'xsbFilter' | 'xsbGet';
 type OutputFormat = 'pdf' | 'png' | 'sba';
@@ -154,7 +157,7 @@ export class Xsaber implements INodeType {
 						name: 'Folder (All Documents)',
 						value: 'folder',
 						description:
-							'Export all legacy Saber notes in a Nextcloud folder; .xsb files in it are returned as decrypted bundles',
+							'Export all notes in a Nextcloud folder; .xsb files in it are rendered in the selected output format',
 					},
 					{
 						name: 'List .xsb Files',
@@ -318,7 +321,7 @@ export class Xsaber implements INodeType {
 						value: 'sba',
 					},
 				],
-				description: 'Format to export the decrypted note(s) in. Not used by the .xsb operations: a .xsb body is handed out as its own bundle.',
+				description: 'Format to export the decrypted note(s) in. In Folder scope, .xsb files are rendered in this format too (PNG/PDF, or converted to SBA).',
 				displayOptions: {
 					hide: {
 						scope: ['xsbList', 'xsbFilter', 'xsbGet'],
@@ -1441,6 +1444,149 @@ export class Xsaber implements INodeType {
 					returnData.push({ json, binary, pairedItem: { item: itemIndex } });
 				};
 
+				// Export one decrypted .xsb file: a readable .xnote/.xcanvas body is rendered in the
+				// selected output format (PNG per page, PDF, or best-effort SBA). Anything else (for
+				// example a future book bundle) falls back to handing out the decrypted .bundle bytes.
+				const exportXsbContents = async (opened: XsbFileContents, extra: IDataObject = {}) => {
+					const meta = describeXsbFile(opened.entry, opened.metadata) as IDataObject;
+					const doc = opened.body ? parseXnbBody(opened.body) : null;
+					if (!doc || doc.pages.length === 0) {
+						await pushXsbBodyItem(opened, extra);
+						return;
+					}
+					const renders = buildXnbPageRenders(doc, { paperColor: opened.metadata.paperColor });
+					const stem = opened.entry.stem;
+
+					if (outputFormat === 'png') {
+						for (let i = 0; i < renders.length; i++) {
+							const rendered = renderPageRenderPng(renders[i], { maxPixels: pngMaxPixels });
+							const binary: Record<string, IBinaryData> = {
+								[binaryPropertyName]: await this.helpers.prepareBinaryData(
+									rendered.png,
+									`${stem}_page_${i + 1}.png`,
+									'image/png',
+								),
+							};
+							const json: IDataObject = {
+								...meta,
+								...extra,
+								format: 'png',
+								page: i + 1,
+								totalPages: renders.length,
+								width: rendered.width,
+								height: rendered.height,
+							};
+							if (enableOcr && ocrCred) {
+								const text = await recognizeHandwriting(rendered.png, {
+									baseUrl: ocrCred.baseUrl,
+									apiKey: ocrCred.apiKey ?? '',
+									organization: ocrCred.organization,
+									model: ocrModel,
+									prompt: ocrPrompt,
+									detail: ocrDetail,
+									temperature: ocrTemperature,
+									maxTokens: ocrMaxTokens,
+								});
+								json.text = text;
+								json.ocr = {
+									performed: true,
+									model: ocrModel,
+									page: i + 1,
+									text,
+								};
+								if (includeOcrTextFile && text) {
+									binary.ocrText = await this.helpers.prepareBinaryData(
+										Buffer.from(text, 'utf8'),
+										`${stem}_page_${i + 1}.md`,
+										'text/markdown',
+									);
+								}
+							}
+							returnData.push({ json, binary, pairedItem: { item: itemIndex } });
+						}
+						return;
+					}
+
+					if (outputFormat === 'pdf') {
+						const pdf = await exportPageRendersToPdf(renders, {
+							title: opened.metadata.title || stem,
+						});
+						const binary: Record<string, IBinaryData> = {
+							[binaryPropertyName]: await this.helpers.prepareBinaryData(
+								pdf,
+								`${stem}.pdf`,
+								'application/pdf',
+							),
+						};
+						const json: IDataObject = {
+							...meta,
+							...extra,
+							format: 'pdf',
+							totalPages: renders.length,
+							pagesExported: renders.map((_, i) => i + 1),
+						};
+						if (enableOcr && ocrCred) {
+							const pageTexts: Array<{ page: number; text: string; skipped: boolean }> = [];
+							for (let i = 0; i < renders.length; i++) {
+								const png = renderPageRenderPng(renders[i], {
+									maxPixels: Math.min(pngMaxPixels, 2048),
+								}).png;
+								const text = await recognizeHandwriting(png, {
+									baseUrl: ocrCred.baseUrl,
+									apiKey: ocrCred.apiKey ?? '',
+									organization: ocrCred.organization,
+									model: ocrModel,
+									prompt: ocrPrompt,
+									detail: ocrDetail,
+									temperature: ocrTemperature,
+									maxTokens: ocrMaxTokens,
+								});
+								pageTexts.push({ page: i + 1, text, skipped: false });
+							}
+							const combinedText = pageTexts
+								.filter((p) => p.text.length > 0)
+								.map((p) => (pageTexts.length > 1 ? `## Page ${p.page}\n\n${p.text}` : p.text))
+								.join('\n\n---\n\n');
+							json.text = combinedText;
+							json.ocr = {
+								performed: pageTexts.some((p) => !p.skipped),
+								model: ocrModel,
+								pages: pageTexts,
+							};
+							if (includeOcrTextFile && combinedText) {
+								binary.ocrText = await this.helpers.prepareBinaryData(
+									Buffer.from(combinedText, 'utf8'),
+									`${stem}.md`,
+									'text/markdown',
+								);
+							}
+						}
+						returnData.push({ json, binary, pairedItem: { item: itemIndex } });
+						return;
+					}
+
+					// SBA: best-effort legacy Saber archive built from the xnote/xcanvas body.
+					const { note, assets } = xnbToSaberNote(doc);
+					const sba = exportNoteToSba(note, { assets });
+					const binary: Record<string, IBinaryData> = {
+						[binaryPropertyName]: await this.helpers.prepareBinaryData(
+							sba,
+							`${stem}.sba`,
+							'application/zip',
+						),
+					};
+					returnData.push({
+						json: {
+							...meta,
+							...extra,
+							format: 'sba',
+							totalPages: renders.length,
+						},
+						binary,
+						pairedItem: { item: itemIndex },
+					});
+				};
+
 				// 1. Resolve primary target note(s)
 				const targets: Array<{ loaded: LoadedNote; pageIndices: number[] }> = [];
 				let folderScopePath: string | null = null;
@@ -1616,8 +1762,9 @@ export class Xsaber implements INodeType {
 					}
 				}
 
-				// 3. Folder scope also reads .xsb files in the chosen folder and hands out their
-				// decrypted bundles, so an .xsb-only folder does not come back empty.
+				// 3. Folder scope also reads .xsb files in the chosen folder and exports them in the
+				// selected output format (PNG/PDF/SBA), like the legacy notes above. A body that is not a
+				// readable .xnote/.xcanvas bundle falls back to handing out the decrypted bundle.
 				if (scope === 'folder' && folderScopePath !== null) {
 					const xsbFolderClient = new XsbClient(
 						toDavCred(xsaberCred),
@@ -1632,7 +1779,7 @@ export class Xsaber implements INodeType {
 						xsbFolderClient.requireIdentityKey();
 						for (const entry of xsbFiles) {
 							const opened = await xsbFolderClient.readXsbFile(entry, { withBody: true });
-							await pushXsbBodyItem(opened, { isXsb: true });
+							await exportXsbContents(opened, { isXsb: true });
 						}
 					}
 				}
